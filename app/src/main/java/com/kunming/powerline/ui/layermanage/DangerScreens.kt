@@ -21,6 +21,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Divider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -40,6 +42,8 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.kunming.powerline.data.local.entity.DangerLayerEntity
 import com.kunming.powerline.data.local.entity.DangerPointEntity
+import com.kunming.powerline.data.remote.model.ServerFileDto
+import com.kunming.powerline.data.remote.model.ServerFileKind
 import com.kunming.powerline.ui.MapViewModel
 import com.kunming.powerline.ui.layer.RedSwitch
 import com.kunming.powerline.ui.theme.LightPanelTheme
@@ -75,6 +79,9 @@ fun DangerManageScreen(
     var minText by remember { mutableStateOf("") }
     var maxText by remember { mutableStateOf("") }
     var confirmLayer by remember { mutableStateOf<DangerLayerEntity?>(null) }
+
+    // 从服务器获取危险点 CSV（1.6.8）
+    var showServerPicker by remember { mutableStateOf(false) }
 
     // 外部重置筛选时同步输入框
     LaunchedEffect(filter.minClearance, filter.maxClearance) {
@@ -127,27 +134,44 @@ fun DangerManageScreen(
         }
     ) {
         // ---------------- 导入 ----------------
-        Box(
-            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)
-                .background(Color(0x14B71C1C), RoundedCornerShape(10.dp))
-                .clickable {
-                    csvLauncher.launch(
-                        arrayOf(
-                            "text/csv", "text/comma-separated-values", "text/plain",
-                            "application/vnd.ms-excel", "application/octet-stream", "*/*"
-                        )
-                    )
-                }
-                .padding(vertical = 9.dp),
-            contentAlignment = Alignment.Center
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Text(
-                "+ 导入净空危险点报告（CSV，可多选）",
-                fontSize = 12.5.sp, color = PowerRed, fontWeight = FontWeight.Medium
-            )
+            Box(
+                Modifier.weight(1f)
+                    .background(Color(0x14B71C1C), RoundedCornerShape(10.dp))
+                    .clickable {
+                        csvLauncher.launch(
+                            arrayOf(
+                                "text/csv", "text/comma-separated-values", "text/plain",
+                                "application/vnd.ms-excel", "application/octet-stream", "*/*"
+                            )
+                        )
+                    }
+                    .padding(vertical = 9.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    "+ 本地 CSV",
+                    fontSize = 12.5.sp, color = PowerRed, fontWeight = FontWeight.Medium
+                )
+            }
+            Box(
+                Modifier.weight(1f)
+                    .background(Color(0x142196F3), RoundedCornerShape(10.dp))
+                    .clickable { showServerPicker = true }
+                    .padding(vertical = 9.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    "☁ 从服务器获取",
+                    fontSize = 12.5.sp, color = Color(0xFF1565C0), fontWeight = FontWeight.Medium
+                )
+            }
         }
         Text(
-            "每个文件自动成为一个图层，可单独显示 / 隐藏；重复导入同名文件会覆盖旧点位。",
+            "每个文件自动成为一个图层，可单独显示 / 隐藏；重复导入同名文件会覆盖旧点位。服务器 CSV 放在 files/危险点/ 目录。",
             fontSize = 10.sp, color = PanelTextSub, lineHeight = 15.sp,
             modifier = Modifier.padding(horizontal = 16.dp)
         )
@@ -300,11 +324,132 @@ fun DangerManageScreen(
             )
         }
     }
+
+    // 从服务器获取危险点 CSV：列出 → 多选 → 导入
+    if (showServerPicker) {
+        ServerDangerPickerDialog(
+            vm = vm,
+            onDismiss = { showServerPicker = false },
+            onImported = { msg ->
+                showServerPicker = false
+                onToast(msg)
+            }
+        )
+    }
 }
 
 // ----------------------------------------------------------------------------
 // 组件
 // ----------------------------------------------------------------------------
+
+/**
+ * 服务器危险点 CSV 选择弹窗（1.6.8）。
+ * 打开时拉取 /api/files 并筛出 CSV（危险点目录优先），用户勾选多个后下载并导入为图层。
+ */
+@Composable
+private fun ServerDangerPickerDialog(
+    vm: MapViewModel,
+    onDismiss: () -> Unit,
+    onImported: (String) -> Unit
+) {
+    var loading by remember { mutableStateOf(true) }
+    var status by remember { mutableStateOf("") }
+    var files by remember { mutableStateOf<List<ServerFileDto>>(emptyList()) }
+    var selected by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var importing by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        vm.listServerDangerCsv { ok, msg, list ->
+            loading = false
+            status = msg
+            if (ok) files = list
+        }
+    }
+
+    LightPanelTheme {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { if (!importing) onDismiss() },
+            title = { Text("从服务器获取危险点 CSV", fontSize = 15.sp, fontWeight = FontWeight.Bold) },
+            text = {
+                Column {
+                    Text(
+                        "勾选报告后下载并导入，每个文件成为一个图层（危险点目录优先显示），重复导入覆盖同名图层。",
+                        fontSize = 11.sp, color = PanelTextSub, lineHeight = 16.sp
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    when {
+                        loading -> {
+                            Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) {
+                                CircularProgressIndicator(color = PowerRed)
+                            }
+                        }
+                        files.isEmpty() -> {
+                            Text(
+                                "$status\n\n请先把危险点 CSV 放到服务器的 files/危险点/ 目录（或任意子目录）。",
+                                fontSize = 12.sp, color = Color(0xFF8A8078), lineHeight = 18.sp
+                            )
+                        }
+                        else -> {
+                            Text(status, fontSize = 10.5.sp, color = PanelTextSub)
+                            Spacer(Modifier.height(4.dp))
+                            LazyColumn(Modifier.heightIn(max = 260.dp)) {
+                                items(files, key = { it.id }) { f ->
+                                    Row(
+                                        Modifier.fillMaxWidth()
+                                            .clickable {
+                                                selected = if (f.id in selected) selected - f.id else selected + f.id
+                                            }
+                                            .padding(vertical = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Checkbox(
+                                            checked = f.id in selected,
+                                            onCheckedChange = {
+                                                selected = if (f.id in selected) selected - f.id else selected + f.id
+                                            }
+                                        )
+                                        Column(Modifier.weight(1f)) {
+                                            Text(
+                                                f.name, fontSize = 12.sp, color = PanelText, maxLines = 1
+                                            )
+                                            Text(
+                                                buildString {
+                                                    if (f.dangerDir) append("危险点目录 · ")
+                                                    append(ServerFileKind.label(f.name))
+                                                    append(" · ")
+                                                    append(f.path.ifBlank { "根目录" })
+                                                },
+                                                fontSize = 10.sp, color = PanelTextSub, maxLines = 1
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Text(
+                    if (importing) "导入中…" else "导入（${selected.size}）",
+                    fontSize = 14.sp, color = PowerRed, fontWeight = FontWeight.Medium,
+                    modifier = Modifier.clickable(enabled = selected.isNotEmpty() && !importing) {
+                        importing = true
+                        vm.importServerDangerCsv(files.filter { it.id in selected }) { msg ->
+                            onImported(msg)
+                        }
+                    }.padding(10.dp)
+                )
+            },
+            dismissButton = {
+                Text(
+                    "取消", fontSize = 14.sp, color = Color(0xFF8A8078),
+                    modifier = Modifier.clickable { onDismiss() }.padding(10.dp)
+                )
+            }
+        )
+    }
+}
 
 @Composable
 private fun DangerLayerRow(

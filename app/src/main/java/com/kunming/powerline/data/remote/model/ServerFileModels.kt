@@ -16,9 +16,11 @@ data class ServerFileDto(
      *  老服务端不带此字段时为空串，此时按根目录文件处理。 */
     val path: String = "",
     val sizeBytes: Long = 0L,
-    /** kml / kmz / geojson / json / gpx / shp / zip */
+    /** kml / kmz / geojson / json / gpx / shp / zip / csv */
     val ext: String = "",
     val kind: String = "",
+    /** 1.6.8：是否位于服务端约定的危险点目录（files/危险点/）。老服务端不带此字段时为 false。 */
+    val dangerDir: Boolean = false,
     val updatedAt: String = ""
 )
 
@@ -45,8 +47,20 @@ object ServerFileKind {
         "gpx" -> "GPX"
         "shp" -> "SHP"
         "zip" -> "SHP 压缩包"
+        "csv" -> "危险点 CSV"
         else -> "未知格式"
     }
+
+    /** 1.6.8：是否为危险点报告 CSV（按扩展名判定，供危险点页筛选） */
+    fun isDangerCsv(f: ServerFileDto): Boolean =
+        extOf(f.name) == "csv" || f.kind == "danger-csv"
+
+    /**
+     * 危险点 CSV 排序：约定目录（危险点/）优先，其次按文件名。
+     * 便于用户在列表顶部优先看到专门存放的报告。
+     */
+    fun dangerSortKey(f: ServerFileDto): String =
+        (if (f.dangerDir) "0" else "1") + "|" + f.name.lowercase()
 
     /** 下载到 App 私有目录时的安全文件名：去掉路径分隔符与控制字符，保留扩展名 */
     fun safeLocalName(name: String): String {

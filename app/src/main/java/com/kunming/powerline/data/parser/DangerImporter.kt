@@ -32,10 +32,18 @@ class DangerImporter @Inject constructor(
             val name = queryName(uri) ?: "危险点报告.csv"
             val bytes = openStream(uri)?.use { it.readBytes() }
                 ?: error("无法读取文件（$name）")
-            require(bytes.isNotEmpty()) { "文件为空（$name）" }
-            val parsed = DangerCsvParser.parseBytes(bytes)
-            Loaded(name, layerNameOf(name), parsed)
+            loadBytes(name, bytes).getOrThrow()
         }
+    }
+
+    /**
+     * 从服务器下载的字节流直接解析（1.6.8）：与 [load] 共用同一套编码探测与表头解析，
+     * 只是文件名由调用方显式给出（服务器 DTO 的 name），不走 Android Uri 查询。
+     */
+    fun loadBytes(name: String, bytes: ByteArray): Result<Loaded> = runCatching {
+        require(bytes.isNotEmpty()) { "文件为空（$name）" }
+        val parsed = DangerCsvParser.parseBytes(bytes)
+        Loaded(name, layerNameOf(name), parsed)
     }
 
     /** 文件名 → 图层名：去扩展名；超过 40 字保留前 38 字加省略号 */

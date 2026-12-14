@@ -33,7 +33,10 @@ TILE_ROOT = Path(os.environ.get("TILE_ROOT", "/data/tiles"))
 # 1.3.0：原始地理文件库，直接把 KML/KMZ/GeoJSON/GPX/SHP(zip) 放进这个目录，
 # App「服务器文件」页会自动列出并支持下载后导入，不需要先在 App 里上传。
 FILE_ROOT = Path(os.environ.get("FILE_ROOT", "/data/files"))
-ALLOWED_FILE_EXT = {".kml", ".kmz", ".geojson", ".json", ".gpx", ".shp", ".zip"}
+# 1.6.8：加入 .csv，危险点报告可放到 FILE_ROOT/危险点/ 子文件夹由 App 危险点页拉取。
+ALLOWED_FILE_EXT = {".kml", ".kmz", ".geojson", ".json", ".gpx", ".shp", ".zip", ".csv"}
+# 危险点 CSV 约定目录（相对 FILE_ROOT）；App 危险点页优先列出此目录下的 CSV。
+DANGER_DIR = "危险点"
 MAX_FILE_BYTES = 200 * 1024 * 1024
 API_TOKEN = os.environ.get("API_TOKEN", "").strip()  # 留空 = 不校验，避免 App 端加不了 Header
 SEED_DEMO = os.environ.get("SEED_DEMO", "1") == "1"
@@ -191,7 +194,7 @@ def health():
 
     return jsonify({
         "service": "powerline-nas-server",
-        "version": "1.6.7",
+        "version": "1.6.8",
         "pmsLines": nl,
         "pmsTowers": nt,
         "datasets": nd,
@@ -203,7 +206,8 @@ def health():
         "urls": urls,
         "hint": "App 只需填 pmsBase 一个地址；1.2.0 起可上传/下载图层与线路数据集，"
                 "1.3.0 起可直接把 KML/KMZ/GeoJSON/GPX/SHP 放进 files 目录并在「服务器文件」里加载；"
-                "1.5.0 起位置共享 WS 已移除；1.6.0 起 App 名称为「输电线路工具箱」",
+                "1.5.0 起位置共享 WS 已移除；1.6.0 起 App 名称为「输电线路工具箱」；"
+                "1.6.8 起危险点 CSV 可放进 files/危险点/ 目录，由 App 危险点页手动选择导入",
         "endpoints": ["/api/lines", "/api/towers", "/api/units",
                       "/api/import/pms-ledger", "/api/datasets (GET/POST)",
                       "/api/datasets/{id} (GET/DELETE)", "/api/datasets/{id}/download",
@@ -511,7 +515,12 @@ def scan_server_files():
             "path": rel,
             "sizeBytes": st.st_size,
             "ext": ext,
-            "kind": "shp" if ext in ("shp", "zip") else ("geojson" if ext in ("geojson", "json") else ext),
+            # 1.6.8：CSV 统一标记为 danger-csv（危险点报告），便于 App 危险点页识别；
+            # 若放在约定目录「危险点/」下则额外带 dangerDir 标记。
+            "kind": ("danger-csv" if ext == "csv" else
+                     ("shp" if ext in ("shp", "zip") else
+                      ("geojson" if ext in ("geojson", "json") else ext))),
+            "dangerDir": rel.startswith(DANGER_DIR + "/"),
             "updatedAt": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(st.st_mtime)),
         })
     return out
@@ -591,7 +600,7 @@ def upload_server_file():
         return jsonify({"success": False, "message": "缺少文件名"}), 400
     if Path(name).suffix.lower() not in ALLOWED_FILE_EXT:
         return jsonify({"success": False,
-                        "message": "不支持的类型，仅允许 kml/kmz/geojson/json/gpx/shp/zip"}), 400
+                        "message": "不支持的类型，仅允许 kml/kmz/geojson/json/gpx/shp/zip/csv"}), 400
     if not data:
         return jsonify({"success": False, "message": "文件内容为空"}), 400
     if len(data) > MAX_FILE_BYTES:

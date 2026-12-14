@@ -48,6 +48,20 @@ class ServerFileRepository @Inject constructor(
         }
     }
 
+    /**
+     * 下载为字节流（1.6.8 危险点 CSV 用）：不落盘，直接交给解析器。
+     * @return (原始文件名, 字节)
+     */
+    suspend fun downloadBytes(f: ServerFileDto): Result<Pair<String, ByteArray>> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val body = api.downloadServerFile(f.id)
+                val bytes = body.bytes()
+                require(bytes.isNotEmpty()) { "下载的文件为空" }
+                f.name to bytes
+            }
+        }
+
     suspend fun upload(uri: Uri, fileName: String): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
             val name = ServerFileKind.safeLocalName(fileName)

@@ -22,9 +22,12 @@ App 里已经预留了两个地址（`app/build.gradle.kts` 的 `buildConfigFiel
 > 沿用 8080 时把 `.env` 改回 `PMS_PORT=8080`，并在 App「设置 → 服务器地址」里同步即可，
 > 服务端代码无需任何改动。
 
-> **1.6.7 版本号跟随（沿用 1.6.4 的数据集点位统计）**：App 发布 1.6.7，本工程 `/health`
-> 返回的 `version` 同步为 `1.6.7`。1.6.5 ~ 1.6.7 只修 App 端（危险点文件名推断、设置页返回
-> 导航、真北模式方向），服务端代码与 1.6.4 完全一致，已部署 1.6.4 的 NAS 无需覆盖。
+> **1.6.8 危险点 CSV 支持（需升级服务端）**：App 发布 1.6.8，本工程 `/health` 返回的
+> `version` 同步为 `1.6.8`。本次服务端**有功能改动**：`ALLOWED_FILE_EXT` 加入 `.csv`，
+> `/api/files` 列表把 CSV 的 `kind` 标为 `danger-csv`、位于 `files/危险点/` 目录的额外带
+> `dangerDir=true`，让 App 危险点页能列出并下载服务器上的净空报告 CSV。
+> **想用「☁ 从服务器获取」必须把本工程的 `pms/app.py` 更新到 1.6.8 并重启容器**——
+> 旧服务端不会列出 `.csv`（但不影响其他一切功能）。1.6.5 ~ 1.6.7 只修 App 端，服务端无功能改动。
 >
 > 1.6.4 的服务端改动是：`/api/datasets` 列表的每项新增 `pointCount`
 > （从已存储 payload 的 `points` 段统计，不新增数据库列），用于 App「数据同步」页显示点位数量。
@@ -56,7 +59,7 @@ App 里已经预留了两个地址（`app/build.gradle.kts` 的 `buildConfigFiel
 | POST | `/api/datasets/import` | 上传本地 JSON 文件导入 |
 | DELETE | `/api/datasets/{id}` | 删除数据集 |
 | GET | `/api/files` | `ServerFileDto[]`（递归扫描 files 目录含子文件夹，带相对路径 `path`） |
-| GET | `/api/files/{id}/download` | 下载原始文件字节（KML/KMZ/GeoJSON/GPX/SHP，含子文件夹） |
+| GET | `/api/files/{id}/download` | 下载原始文件字节（KML/KMZ/GeoJSON/GPX/SHP，1.6.8 起含危险点 CSV，含子文件夹） |
 | POST | `/api/files` | 上传原始文件（multipart `file`；中文名走 `X-File-Name`；可选 `X-File-Dir`（URL 编码）指定子文件夹，自动创建） |
 | DELETE | `/api/files/{id}` | 删除服务器文件（子文件夹删空后自动清理空目录） |
 
@@ -89,7 +92,8 @@ python3 tools/dataset_cli.py delete DS-xxxxxxxx
 服务端会自动扫描，App「设置 → 自定义地图与数据 → 服务器文件」即可列出并下载导入。
 **不需要先在 App 里上传，也不需要额外端口**，仍走 8080 的 `PMS_BASE_URL`。
 
-- 扩展名白名单：`.kml .kmz .geojson .json .gpx .shp .zip`；单文件上限 200 MB。
+- 扩展名白名单：`.kml .kmz .geojson .json .gpx .shp .zip`；1.6.8 起增加 `.csv`（危险点报告），单文件上限 200 MB。
+- **危险点 CSV**：放到 `files/危险点/` 目录（约定名，可用 `X-File-Dir` 上传），列表里 `kind=danger-csv`、`dangerDir=true`，App「危险点 → ☁ 从服务器获取」会优先列出并支持手动多选导入为图层。
 - `id` = 相对路径的 SHA-256 前 16 位（1.6.2 起含子文件夹），稳定且 ASCII 安全，
   中文文件名不会破坏下载 URL；同名文件放不同文件夹互不冲突。
 - 服务端 1.6.2 起递归扫描子文件夹，`/api/files` 每项带 `path`（相对路径，

@@ -21,6 +21,7 @@ import com.kunming.powerline.data.local.entity.OnlineMapEntity
 import com.kunming.powerline.data.remote.model.DatasetBundleDto
 import com.kunming.powerline.data.remote.model.DatasetMetaDto
 import com.kunming.powerline.data.remote.model.ServerFileDto
+import com.kunming.powerline.data.remote.model.ServerFileKind
 import com.kunming.powerline.data.repository.CustomMapSourceRepository
 import com.kunming.powerline.data.repository.DataSyncRepository
 import com.kunming.powerline.data.repository.ServerFileRepository
@@ -1087,67 +1088,129 @@ class MapViewModel @Inject constructor(
     fun importDangerCsv(uris: List<Uri>, onDone: (String) -> Unit) {
         if (uris.isEmpty()) return
         viewModelScope.launch {
-            val msg = withContext(Dispatchers.IO) {
-                var files = 0
-                var points = 0
-                var failedRows = 0
-                val failures = mutableListOf<String>()
-                val existingLayers = pointRepo.dangerLayersOnce().associateBy { it.name }
-                val allLines = lines.value
-
-                uris.forEach { uri ->
+            val loaded = withContext(Dispatchers.IO) {
+                uris.map { uri ->
                     dangerImporter.load(uri).fold(
-                        onSuccess = { loaded ->
-                            val records = loaded.result.records
-                            if (records.isEmpty()) {
-                                failures += "${loaded.fileName}：未识别到有效行"
-                                return@fold
-                            }
-                            val layerId = existingLayers[loaded.layerName]?.id
-                                ?: LineRepository.newId("DL")
-                            val guess = dangerImporter.guessLineName(loaded.fileName)
-                            val line = allLines.firstOrNull { it.name == guess }
-                                ?: allLines.firstOrNull { loaded.fileName.contains(it.name) }
-                            val n = pointRepo.saveDangerLayer(
-                                layerId = layerId,
-                                layer = DangerLayerEntity(
-                                    id = layerId,
-                                    name = loaded.layerName,
-                                    fileName = loaded.fileName,
-                                    lineName = line?.name ?: guess
-                                ),
-                                records = records,
-                                lineId = line?.id,
-                                remark = buildString {
-                                    append("${records.size} 条")
-                                    if (guess != null) append(" · $guess")
-                                    if (loaded.result.encoding != "UTF-8") append(" · ${loaded.result.encoding}")
-                                }
-                            )
-                            files++
-                            points += n
-                            failedRows += loaded.result.errors.size
-                        },
-                        onFailure = { e -> failures += "${uri.lastPathSegment}：${e.message ?: "读取失败"}" }
+                        onSuccess = { it to null },
+                        onFailure = { null to "${uri.lastPathSegment}：${it.message ?: "读取失败"}" }
                     )
                 }
-
-                buildString {
-                    if (files > 0) {
-                        append("已导入 $files 个报告，共 $points 个危险点")
-                        if (failedRows > 0) append("；跳过 $failedRows 行无效数据")
-                    } else {
-                        append("未能导入任何危险点")
-                    }
-                    if (failures.isNotEmpty()) {
-                        if (isNotEmpty()) append("\n")
-                        append(failures.take(3).joinToString("\n"))
-                    }
-                }
             }
+            val msg = withContext(Dispatchers.IO) { commitDangerLoaded(loaded) }
             _layerVersion.value = System.currentTimeMillis()
             _messages.emit(msg)
             onDone(msg)
+        }
+    }
+
+    /**
+     * 列出服务器上可导入的危险点 CSV（1.6.8）。
+     * 服务端把 CSV 标为 kind=danger-csv；放在 files/危险点/ 下的会带 dangerDir=true，
+     * 排序时目录内的报告优先。老服务端没有 dangerDir 字段也能正常显示。
+     */
+    fun listServerDangerCsv(onDone: (Boolean, String, List<ServerFileDto>) -> Unit) {
+        viewModelScope.launch {
+            serverFiles.list().fold(
+                onSuccess = { all ->
+                    val csv = all.filter(ServerFileKind::isDangerCsv)
+                        .sortedWith(compareBy(ServerFileKind::dangerSortKey))
+                    onDone(true, "共 ${csv.size} 个危险点 CSV", csv)
+                },
+                onFailure = { e -> onDone(false, "读取失败：${e.message}", emptyList()) }
+            )
+        }
+    }
+
+    /**
+     * 从服务器下载选中的危险点 CSV 并导入为图层（1.6.8）。
+     * 每个文件 = 一个图层，复用与本地导入完全相同的解析 / 入库逻辑。
+     */
+    fun importServerDangerCsv(
+        files: List<ServerFileDto>,
+        onDone: (String) -> Unit
+    ) {
+        if (files.isEmpty()) return
+        viewModelScope.launch {
+            val loaded = withContext(Dispatchers.IO) {
+                files.map { f ->
+                    serverFiles.downloadBytes(f).fold(
+                        onSuccess = { (name, bytes) ->
+                            dangerImporter.loadBytes(name, bytes).fold(
+                                onSuccess = { it to null },
+                                onFailure = { null to "$name：${it.message ?: "解析失败"}" }
+                            )
+                        },
+                        onFailure = { null to "${f.name}：下载失败 ${it.message ?: ""}" }
+                    )
+                }
+            }
+            val msg = withContext(Dispatchers.IO) { commitDangerLoaded(loaded) }
+            _layerVersion.value = System.currentTimeMillis()
+            _messages.emit(msg)
+            onDone(msg)
+        }
+    }
+
+    /**
+     * 危险点 CSV 公共入库：本地 / 服务器两条路径共用的「解析结果 → 图层」逻辑。
+     * @param loaded 每项为 (解析结果, 失败原因) 二选一
+     */
+    private suspend fun commitDangerLoaded(
+        loaded: List<Pair<DangerImporter.Loaded?, String?>>
+    ): String {
+        var files = 0
+        var points = 0
+        var failedRows = 0
+        val failures = mutableListOf<String>()
+        val existingLayers = pointRepo.dangerLayersOnce().associateBy { it.name }
+        val allLines = lines.value
+
+        loaded.forEach { (item, err) ->
+            if (item == null) {
+                err?.let { failures += it }
+                return@forEach
+            }
+            val records = item.result.records
+            if (records.isEmpty()) {
+                failures += "${item.fileName}：未识别到有效行"
+                return@forEach
+            }
+            val layerId = existingLayers[item.layerName]?.id ?: LineRepository.newId("DL")
+            val guess = dangerImporter.guessLineName(item.fileName)
+            val line = allLines.firstOrNull { it.name == guess }
+                ?: allLines.firstOrNull { item.fileName.contains(it.name) }
+            val n = pointRepo.saveDangerLayer(
+                layerId = layerId,
+                layer = DangerLayerEntity(
+                    id = layerId,
+                    name = item.layerName,
+                    fileName = item.fileName,
+                    lineName = line?.name ?: guess
+                ),
+                records = records,
+                lineId = line?.id,
+                remark = buildString {
+                    append("${records.size} 条")
+                    if (guess != null) append(" · $guess")
+                    if (item.result.encoding != "UTF-8") append(" · ${item.result.encoding}")
+                }
+            )
+            files++
+            points += n
+            failedRows += item.result.errors.size
+        }
+
+        return buildString {
+            if (files > 0) {
+                append("已导入 $files 个报告，共 $points 个危险点")
+                if (failedRows > 0) append("；跳过 $failedRows 行无效数据")
+            } else {
+                append("未能导入任何危险点")
+            }
+            if (failures.isNotEmpty()) {
+                if (isNotEmpty()) append("\n")
+                append(failures.take(3).joinToString("\n"))
+            }
         }
     }
 
